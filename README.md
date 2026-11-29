@@ -1,6 +1,6 @@
 # KNOTZAXXON
 
-**Assault on the Iron Fortress** — a 3D isometric rail shooter built on Three.js, from Hacktivate Nation Studios. The browser build is a public playtest.
+**Assault on the Iron Fortress** — a 3D isometric rail shooter built on Three.js, from Hacktivate Nation Studios. The browser build is a public playtest, inspired by the arcade classic Zaxxon.
 
 You fly a strike fighter down the trenches of an orbital fortress. The camera sits at a
 raked isometric angle, which means you cannot tell how high you are by looking at the
@@ -277,6 +277,10 @@ space platforms, bulkheads and the Sentinel arena through the existing shared ch
 composition scenes are in [assets-source/environment/](assets-source/environment/README.md);
 the [environment contracts and measured costs](docs/environment-scenes/ENVIRONMENT-KIT.md)
 record the preserved gameplay envelopes, seeded parity and performance limits.
+
+## Development references
+
+[Current build status](handoff.json) · [Playtest guide](docs/PLAYTEST.md) · [Release guide](docs/RELEASE.md)
 
 ---
 
