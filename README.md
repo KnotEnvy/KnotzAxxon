@@ -161,18 +161,22 @@ src/
 
 A few things worth calling out:
 
-**Procedural assets.** `render/Textures.js` paints armour plating, grating and hazard
-chevrons into 2D canvases, then Sobel-filters the height fields into tangent-space normal
-maps so the PBR lighting has something to bite on. `audio/Audio.js` synthesises every
+**Procedural assets.** `render/Textures.js` forges armour, deck, grating and rock as height
+fields, then derives matching albedo, tangent-space normal and packed
+occlusion/roughness/metalness maps from each one, so paint chips to bare metal exactly where
+an edge stands proud. `render/SurfaceShading.js` patches three's standard material so every
+lit surface, imported models included, also gets projected micro-detail and broad wear.
+`audio/Audio.js` synthesises every
 sound effect as a one-shot node graph and drives the music from a lookahead scheduler
 with layers that fade in with combat intensity. The mix runs through a glue compressor,
 a brick-wall compressor and a unity-gain soft clipper; heavy impacts duck the music and
 carve its low end, and gameplay cues open a short pocket in its 1-3 kHz band.
 
 **The sky is baked once.** `render/Sky.js` renders its gradient, nebula and starfield into
-a cubemap when a sector loads, then uses it as both `scene.background` and — via PMREM —
-`scene.environment`. The sky costs nothing per frame, and every metal surface reflects it
-for free.
+a cubemap when a sector loads and uses it as `scene.background`. A second bake adds a graded
+CC0 photographic HDRI (`public/hdri/`, credits in its README) and goes through PMREM to
+become `scene.environment`, so metals reflect real light sources while the visible sky keeps
+its art direction. If an HDRI fails to load, lighting falls back to the procedural sky.
 
 **Geometry streams in merged slices.** The level is planned as pure data (`world/Level.js`),
 seeded so a run is reproducible. `world/Fortress.js` slices it into chunks and stamps each
@@ -206,18 +210,20 @@ velocity, drag, gravity, birth time) in attributes and solves the trajectory in 
 shader. The CPU touches a particle only when it is spawned, and only the dirty slice of the
 buffer is re-uploaded.
 
-**Post-processing is one composite pass.** Bloom and tone mapping run as their own stages,
-then FXAA, chromatic aberration, radial speed blur, vignette, film grain, damage tint,
-critical-hull edge pulse, white flash and the optional CRT overlay all fold into a single
-fragment shader.
+**Post-processing is four stages** (`render/PostFX.js`, `render/post/`):
 
-The composer target is deliberately **not** multisampled. `UnrealBloomPass` reads
-`readBuffer.texture` and then blends back into `readBuffer`; when that buffer is
-multisampled the read forces an MSAA resolve, and drivers may invalidate the multisample
-attachment afterwards, so the blend lands on discarded contents and the whole frame comes
-back black. It is driver-dependent, which makes it the worst kind of bug to ship.
-Anti-aliasing is the FXAA in the composite pass instead — no extra pass, no resolve, and
-cheaper than 4x MSAA.
+1. *Screen space*, half resolution: ambient occlusion, contact shadows traced toward the key
+   light, one bounce of colour and roughness-aware reflections, denoised and upsampled by depth.
+2. *Temporal*: jittered anti-aliasing with depth reprojection and neighbourhood clipping, then
+   shutter-length motion blur from camera and object velocity.
+3. *Bloom*: a progressive down/up chain with a soft knee.
+4. *Composite*: auto exposure, ACES tone mapping, aberration, vignette, grain, damage and
+   boost feedback, and FXAA on tiers without temporal anti-aliasing.
+
+Opaque surfaces store their reflectivity as a negative scene alpha and blended effects leave
+it positive. That one channel tells reflections what is polished and tells the temporal pass
+what must not be smeared, without a G-buffer. The scene target is **not** multisampled:
+resolving it and then reading it back is driver-dependent.
 
 **Emissive is authored around the bloom threshold.** The gate sits at 1.02 linear
 luminance. Anything below it is a *lit* strip that does not bloom (deck centreline 0.5,

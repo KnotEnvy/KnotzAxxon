@@ -12,16 +12,29 @@ const KEY = 'knotzaxxon.settings.v2';
 /**
  * Quality tiers. `resolution` is a device-pixel-ratio cap; the renderer also
  * applies dynamic resolution on top of this when frames get expensive.
+ *
+ * Screen-space stages: `aoSamples` (0 disables occlusion, bounce light, contact
+ * shadows and reflections together), `contactSteps`, `bounce`, `ssrSteps` (0 is
+ * environment reflections only), `taa` (FXAA otherwise) and
+ * `motionBlurSamples`. `textureSize` applies when the game boots.
  */
 export const QUALITY_PRESETS = {
   low: {
     label: 'LOW',
+    textureSize: 512,
+    skySize: 512,
+    aoSamples: 0,
+    contactSteps: 0,
+    bounce: false,
+    ssrSteps: 0,
+    taa: false,
+    motionBlurSamples: 0,
     resolution: 0.75,
     maxPixelRatio: 1,
     shadows: false,
     shadowMapSize: 1024,
     bloom: true,
-    bloomStrength: 0.34,
+    bloomStrength: 0.55,
     chromatic: false,
     grain: false,
     particleBudget: 900,
@@ -32,12 +45,20 @@ export const QUALITY_PRESETS = {
   },
   medium: {
     label: 'MEDIUM',
+    textureSize: 512,
+    skySize: 512,
+    aoSamples: 6,
+    contactSteps: 6,
+    bounce: false,
+    ssrSteps: 0,
+    taa: true,
+    motionBlurSamples: 5,
     resolution: 1,
     maxPixelRatio: 1.25,
     shadows: true,
     shadowMapSize: 1024,
     bloom: true,
-    bloomStrength: 0.42,
+    bloomStrength: 0.62,
     chromatic: true,
     grain: true,
     particleBudget: 2200,
@@ -48,12 +69,20 @@ export const QUALITY_PRESETS = {
   },
   high: {
     label: 'HIGH',
+    textureSize: 1024,
+    skySize: 1024,
+    aoSamples: 10,
+    contactSteps: 10,
+    bounce: true,
+    ssrSteps: 22,
+    taa: true,
+    motionBlurSamples: 8,
     resolution: 1,
     maxPixelRatio: 1.75,
     shadows: true,
     shadowMapSize: 2048,
     bloom: true,
-    bloomStrength: 0.5,
+    bloomStrength: 0.7,
     chromatic: true,
     grain: true,
     particleBudget: 4200,
@@ -66,12 +95,20 @@ export const QUALITY_PRESETS = {
   },
   ultra: {
     label: 'ULTRA',
+    textureSize: 1024,
+    skySize: 1024,
+    aoSamples: 16,
+    contactSteps: 14,
+    bounce: true,
+    ssrSteps: 36,
+    taa: true,
+    motionBlurSamples: 12,
     resolution: 1,
     maxPixelRatio: 2,
     shadows: true,
     shadowMapSize: 2048,
     bloom: true,
-    bloomStrength: 0.58,
+    bloomStrength: 0.75,
     chromatic: true,
     grain: true,
     particleBudget: 7000,
@@ -124,6 +161,12 @@ export const SCHEMA = [
     type: 'range', min: 0, max: 1.5, step: 0.1, def: 1,
   },
   {
+    id: 'motionBlur',
+    name: 'MOTION BLUR',
+    desc: 'Camera-shutter blur on moving scenery. Off in the LOW preset.',
+    type: 'toggle', def: true,
+  },
+  {
     id: 'scanlines',
     name: 'CRT OVERLAY',
     desc: 'Arcade cabinet scanlines.',
@@ -173,6 +216,8 @@ export class SettingsStore extends EventTarget {
     const saved = this._load();
     this.values = Object.fromEntries(SCHEMA.map(spec => [spec.id,
       normalize(spec, Object.hasOwn(saved, spec.id) ? saved[spec.id] : spec.def)]));
+    // Until the player chooses, follow the system's reduced-motion preference.
+    if (!Object.hasOwn(saved, 'motionBlur') && globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) this.values.motionBlur = false;
     this._autoDetect();
   }
 

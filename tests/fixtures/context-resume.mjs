@@ -43,6 +43,7 @@ for (const pendingRenderer of [false, true]) for (const route of ['keyboard-paus
     './ui/Screens.js': { Screens }, './core/Settings.js': { settings: { get: noOp } },
     './audio/Audio.js': { audio: { dispose: noOp } },
     './render/ImportedModels.js': { loadImportedModels: async () => {}, disposeImportedModels: noOp },
+    './render/Hdri.js': { loadHdris: async () => {}, disposeHdris: noOp },
     './render/Textures.js': { disposeTextures: noOp }, './entities/Enemies.js': { disposeEnemyGeometry: noOp },
     './entities/Pickup.js': { disposePickupGeometry: noOp }, './world/Fortress.js': { disposeFortressTemplates: noOp },
   };

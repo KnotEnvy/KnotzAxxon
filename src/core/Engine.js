@@ -11,6 +11,7 @@ import { PostFX } from '../render/PostFX.js';
 import { Materials } from '../render/Materials.js';
 import { Sky } from '../render/Sky.js';
 import { Underlay } from '../render/Underlay.js';
+import { setForgeSize } from '../render/Textures.js';
 import { Input } from './Input.js';
 import { settings } from './Settings.js';
 import { clamp, damp } from './Utils.js';
@@ -75,7 +76,7 @@ export class Engine {
 
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
-      antialias: false,          // FXAA runs after tone mapping
+      antialias: false,          // resolved temporally in PostFX
       powerPreference: 'high-performance',
       stencil: false,
       alpha: false,
@@ -84,8 +85,8 @@ export class Engine {
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, q.maxPixelRatio));
     this.renderer.setSize(innerWidth, innerHeight, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.02;
+    // The composite pass owns exposure and the tone curve.
+    this.renderer.toneMapping = THREE.NoToneMapping;
     this.renderer.shadowMap.enabled = q.shadows;
     // PCFSoft is deprecated: three swaps it to PCF on the first shadow render,
     // which invalidates every program compiled before that frame.
@@ -120,6 +121,7 @@ export class Engine {
       // Renderer-owned state first. If it cannot be restored, no loop starts
       // that would throw every frame; the resume waits for a later restore.
       this.renderer.shadowMap.needsUpdate = true;
+      this.postfx?.resetHistory?.();
       this._onResize();
     } catch (error) {
       this._resumeAfterRestore = resume;
@@ -148,14 +150,17 @@ export class Engine {
     this.camera.position.set(0, 18, -26);
     this.scene.add(this.camera);
 
+    setForgeSize(q.textureSize);
     this.materials = new Materials(this.maxAnisotropy);
-    this.sky = new Sky(this.renderer, this.scene);
+    this.sky = new Sky(this.renderer, this.scene, q.skySize);
     this.sky.setShadowQuality(q.shadows, q.shadowMapSize);
     this.sky.setRange(this.camera.far);
     this.underlay = new Underlay(this.scene);
 
     this.postfx = new PostFX(this.renderer, this.scene, this.camera, q);
+    this.postfx.keyDir = this.sky.keyDirection;
     this.postfx.setScanlines(settings.get('scanlines'));
+    this.postfx.setMotionBlur(settings.get('motionBlur'));
     this._refreshTextureQuality();
 
     this._onResize();
@@ -255,6 +260,7 @@ export class Engine {
       this.renderer.shadowMap.enabled = q.shadows;
       this.renderer.shadowMap.needsUpdate = true;
       this.sky.setShadowQuality(q.shadows, q.shadowMapSize);
+      this.sky.setCubeSize(q.skySize);
       this.postfx.applyQuality(q);
       this.camera.far = q.drawDistance * 2.4;
       this.camera.updateProjectionMatrix();
@@ -265,6 +271,8 @@ export class Engine {
     } else if (id === 'scanlines') {
       this.postfx.setScanlines(settings.get('scanlines'));
       document.getElementById('scanlines')?.classList.toggle('on', settings.get('scanlines'));
+    } else if (id === 'motionBlur') {
+      this.postfx.setMotionBlur(settings.get('motionBlur'));
     } else if (id === 'camera') {
       const rig = settings.cameraRig;
       this.camera.fov = rig.fov;
@@ -338,7 +346,7 @@ export class Engine {
 
     /* --- draw -------------------------------------------------------- */
     this.renderer.info.reset();
-    this.postfx.render(dt);
+    this.postfx.render(rawDt);
 
     this.input.endFrame();
 

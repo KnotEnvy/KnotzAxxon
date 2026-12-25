@@ -104,6 +104,7 @@ async function bootEntry() {
     './ui/Screens.js': { Screens }, './core/Settings.js': { settings: { get: noOp, set: noOp } },
     './audio/Audio.js': { audio },
     './render/ImportedModels.js': { loadImportedModels: async () => {}, disposeImportedModels: noOp },
+    './render/Hdri.js': { loadHdris: async () => {}, disposeHdris: noOp },
     './render/Textures.js': { disposeTextures: noOp }, './entities/Enemies.js': { disposeEnemyGeometry: noOp },
     './entities/Pickup.js': { disposePickupGeometry: noOp }, './world/Fortress.js': { disposeFortressTemplates: noOp },
   };

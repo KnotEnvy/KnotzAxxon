@@ -4,10 +4,15 @@
  * Fortress geometry is merged into a handful of big meshes, so per-block
  * variation comes from vertex colours rather than separate materials — hence
  * `vertexColors: true` on the structural materials.
+ *
+ * Metalness is physical: paint, rubber and rock are dielectric, bare alloy is
+ * metal, and mapped sets switch per texel where paint has chipped. Micro-detail
+ * normal and roughness come from SurfaceShading for every material here.
  */
 
 import * as THREE from 'three';
 import * as Tex from './Textures.js';
+import { installSurfaceShading } from './SurfaceShading.js';
 import { runCleanups } from '../core/Lifetime.js';
 
 /**
@@ -52,6 +57,7 @@ export class Materials {
     this.clock = { value: 0 };
     try {
       Tex.setAnisotropy(aniso);
+      installSurfaceShading();
       this.build();
     } catch (error) {
       try { this.dispose(); } catch { /* keep the construction error */ }
@@ -76,6 +82,8 @@ export class Materials {
   }
 
   track(m) {
+    // One packed map in all three slots: let the shader fetch it once.
+    if (m.aoMap && m.aoMap === m.roughnessMap && m.aoMap === m.metalnessMap) m.defines = { ...m.defines, PACKED_ORM: '' };
     this._disposables.push(m);
     const release = () => {
       const index = this._disposables.indexOf(m);
@@ -87,44 +95,34 @@ export class Materials {
   }
 
   build() {
-    const hull = Tex.hullSet(this.aniso);
-    const deck = Tex.deckSet(this.aniso);
-    const grate = Tex.gratingSet(this.aniso);
+    const hull = Tex.hullSet(), deck = Tex.deckSet(), grate = Tex.gratingSet(), rock = Tex.rockSet();
+    /** Bind a forged set; its packed map drives occlusion, roughness and metalness. */
+    const surface = ({ map, normalMap, ormMap }) => ({
+      map, normalMap, aoMap: ormMap, roughnessMap: ormMap, metalnessMap: ormMap, roughness: 1, metalness: 1,
+    });
 
     /** Main fortress armour. */
     this.hull = this.track(new THREE.MeshStandardMaterial({
-      map: hull.map,
-      normalMap: hull.normalMap,
-      roughnessMap: hull.roughnessMap,
+      ...surface(hull),
       normalScale: new THREE.Vector2(1.1, 1.1),
-      // Mostly dielectric: under the orthographic rig every pixel reflects the
-      // same environment direction, so high metalness flattened walls to one tone.
-      metalness: 0.36,
-      roughness: 1.0,
       vertexColors: true,
-      envMapIntensity: 1.5,
+      envMapIntensity: 1.15,
     }));
 
-    /** Deck plates and heavy structure. */
+    /** Deck plates and heavy structure: satin, so the lane mirrors its lights. */
     this.deck = this.track(new THREE.MeshStandardMaterial({
-      map: deck.map,
-      normalMap: deck.normalMap,
-      roughnessMap: deck.roughnessMap,
-      normalScale: new THREE.Vector2(0.9, 0.9),
-      metalness: 0.22,
-      roughness: 1.0,
+      ...surface(deck),
+      normalScale: new THREE.Vector2(0.8, 0.8),
       vertexColors: true,
-      envMapIntensity: 1.2,
+      envMapIntensity: 0.85,
     }));
 
     /** Catwalks, grilles, vents. */
     this.grating = this.track(new THREE.MeshStandardMaterial({
-      map: grate.map,
-      normalMap: grate.normalMap,
-      normalScale: new THREE.Vector2(1.6, 1.6),
-      metalness: 0.7,
-      roughness: 0.5,
+      ...surface(grate),
+      normalScale: new THREE.Vector2(0.7, 0.7),
       vertexColors: true,
+      envMapIntensity: 1.2,
     }));
 
     /** Hazard chevrons on barrier faces. */
@@ -132,29 +130,25 @@ export class Materials {
       map: Tex.hazardTexture(this.aniso),
       emissiveMap: Tex.hazardTexture(this.aniso),
       emissive: new THREE.Color(0xffb43a),
-      emissiveIntensity: 0.45,
-      metalness: 0.4,
-      roughness: 0.65,
+      emissiveIntensity: 0.38,
+      metalness: 0.12,
+      roughness: 0.52,
       vertexColors: true,
     }));
 
     /** Unlit dark filler — struts, undersides, greebles. */
     this.darkMetal = this.track(new THREE.MeshStandardMaterial({
-      color: 0x3a4a5e,
-      metalness: 0.5,
-      roughness: 0.46,
+      color: 0x4a5869,
+      metalness: 0.62,
+      roughness: 0.44,
       vertexColors: true,
     }));
 
     /** Enemy chassis: same plating, warmer and more worn. */
-    const enemy = Tex.hullSet(this.aniso, [0.42, 0.20, 0.20]);
     this.enemyHull = this.track(new THREE.MeshStandardMaterial({
-      map: enemy.map,
-      normalMap: enemy.normalMap,
-      roughnessMap: enemy.roughnessMap,
-      metalness: 0.6,
-      roughness: 1.0,
-      envMapIntensity: 1.4,
+      ...surface(hull),
+      color: 0xc26a5c,
+      envMapIntensity: 1.3,
       // Keep enemy armor legible in deep deck shadows without brightening scenery.
       emissive: 0x965448,
       emissiveIntensity: 0.22,
@@ -197,12 +191,12 @@ export class Materials {
     this.addRim(this.playerAccent, 0x3fa8d8, 0.28, 3.0);
 
     this.glass = this.track(new THREE.MeshPhysicalMaterial({
-      color: 0x123e52,
-      metalness: 0.58,
-      roughness: 0.16,
+      color: 0x0e2f40,
+      metalness: 0.35,
+      roughness: 0.12,
       clearcoat: 1,
-      clearcoatRoughness: 0.08,
-      envMapIntensity: 1.8,
+      clearcoatRoughness: 0.04,
+      envMapIntensity: 2.0,
     }));
 
     /** Fuel drums: stencilled safety livery, open-ended cylinder capped by geometry. */
@@ -226,15 +220,14 @@ export class Materials {
       polygonOffsetUnits: -2,
     }));
 
-    /** Asteroids and rubble: faceted, rough, lit by the sky environment. */
+    /** Asteroids and rubble: cratered regolith lit by the sky environment. */
     this.rock = this.track(new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      map: Tex.rockTexture(this.aniso),
-      metalness: 0.08,
-      roughness: 0.9,
+      ...surface(rock),
+      metalness: 0,
+      normalScale: new THREE.Vector2(1.3, 1.3),
       vertexColors: true,
-      flatShading: true,
-      envMapIntensity: 1.6,
+      envMapIntensity: 1.35,
     }));
     // A cool sky rim keeps dark-side rocks from reading as holes in the nebula.
     this.addSpin(this.addRim(this.rock, 0x829bb5, 0.28, 2.8));

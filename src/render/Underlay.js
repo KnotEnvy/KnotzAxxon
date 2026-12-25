@@ -14,8 +14,11 @@ import { runCleanups } from '../core/Lifetime.js';
 
 import * as THREE from 'three';
 import { Rng, damp } from '../core/Utils.js';
+import { atmosphere } from './SurfaceShading.js';
 
 const DEPTH = 150;          // how far below the deck the underlay sits
+/** World height of the underlay plane; it writes no depth, so velocity needs this. */
+export const UNDERLAY_Y = -DEPTH;
 const SIZE = 1400;          // plane extent; it follows the ship
 const TILE = 360;           // world units per texture repeat
 
@@ -40,6 +43,8 @@ const UNDERLAY_FRAG = /* glsl */`
   uniform float uGain;
   uniform float uTime;
   uniform float uOpacity;
+  uniform vec4 uAtmos[4];
+  uniform float uHaze;
   varying vec2 vUv;
   varying vec2 vLocal;
   void main() {
@@ -53,6 +58,9 @@ const UNDERLAY_FRAG = /* glsl */`
     b += vec3(0.09,0.12,0.15)*road*traffic;
     vec3 col = mix(a, b, uMix) * uTint * uGain;
     col = mix(col, vec3(0.028,0.035,0.055)*uTint, smoothstep(0.1,0.9,length(vLocal))*0.45);
+    // City light caught in the haze between the lane and the streets below.
+    float drift = texture2D(uMapA, vUv * 0.55 + vec2(uTime * 0.0011, 0.0)).b;
+    col = mix(col * 3.4, uAtmos[2].rgb * (0.40 + drift * 1.5), uHaze);
     // the rim fades out, so the sky shows through instead of a hard horizon
     float edge = 1.0 - smoothstep(0.45, 0.95, length(vLocal));
     gl_FragColor = vec4(col, edge * uOpacity);
@@ -117,6 +125,8 @@ export class Underlay {
           uOffset: { value: new THREE.Vector2() },
           uTime: { value: 0 },
           uOpacity: { value: 1 },
+          uAtmos: { value: atmosphere },
+          uHaze: { value: 0.5 },
         },
         transparent: true,
         depthWrite: false,
@@ -178,6 +188,7 @@ export class Underlay {
     this.plane.visible = this._opacity > 0.01;
     this._mix = damp(this._mix, this._look.city, 1.2, dt);
     u.uMix.value = this._mix;
+    u.uHaze.value = 0.12 + this._mix * 0.46;
     u.uTint.value.lerp(_tint.setHex(this._look.tint), 1 - Math.exp(-1.2 * dt));
     u.uGain.value = this._look.gain;
     u.uTime.value = time;

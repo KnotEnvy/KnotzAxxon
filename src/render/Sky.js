@@ -1,13 +1,16 @@
 import { glowSprite } from './Textures.js';
 import { runCleanups } from '../core/Lifetime.js';
 import { planetMaterial, planetRingMaterial } from './CelestialMaterials.js';
+import { atmosphere } from './SurfaceShading.js';
+import { hdri } from './Hdri.js';
 /**
  * Procedural sky.
  *
  * The gradient, nebula and starfield are rendered once into a cubemap when a
- * sector loads, then reused as both `scene.background` and (via PMREM) as
- * `scene.environment`. That means the sky costs nothing per frame *and* every
- * metal surface in the level reflects it for free.
+ * sector loads and used as `scene.background`. A second bake grades a measured
+ * HDRI into the same palette, adds light bounced off the deck, and becomes
+ * `scene.environment` through PMREM: image-based diffuse and specular light for
+ * every surface, at no per-frame cost.
  *
  * The sun disc and the distant planet stay as real objects so they can be
  * animated and occluded.
@@ -17,6 +20,10 @@ import * as THREE from 'three';
 import { TAU } from '../core/Utils.js';
 
 const _ambient = new THREE.Color();
+const _right = new THREE.Vector3();
+const _up = new THREE.Vector3();
+/** Shadow-map coverage, metres across. */
+const SHADOW_SPAN = 116;
 
 const SKY_VERT = /* glsl */`
   varying vec3 vDir;
@@ -39,6 +46,12 @@ const SKY_FRAG = /* glsl */`
   uniform float uStarDensity;
   uniform float uNebulaAmount;
   uniform float uSeed;
+  /** 0 bakes the visible sky, 1 bakes the light it casts. */
+  uniform float uLighting;
+  uniform sampler2D uHdri;
+  uniform vec4 uHdriGrade;   // rgb tint * gain, w turn
+  uniform vec3 uBounce;
+  uniform float uSkyDetail;
 
   varying vec3 vDir;
 
@@ -136,6 +149,22 @@ const SKY_FRAG = /* glsl */`
     float dust = smoothstep(0.55, 0.95, fbm(np * 3.6 + 11.0)) * band;
     col *= 1.0 - dust * 0.42 * uNebulaAmount;
 
+    /* measured radiance, graded into the sector palette */
+    vec2 pano = vec2(atan(dir.z, dir.x) * 0.15915494 + 0.5 + uHdriGrade.w, asin(clamp(dir.y, -1.0, 1.0)) * 0.31830989 + 0.5);
+    vec3 measured = textureLod(uHdri, pano, 0.0).rgb;
+    // Keep the measured intensity, pull its hue halfway to the sector's own.
+    measured = mix(vec3(dot(measured, vec3(0.2126, 0.7152, 0.0722))), measured, 0.5) * uHdriGrade.rgb;
+    if (uLighting > 0.5) {
+      col = col * 0.9 + measured;
+      // Below the horizon a surface sees the lit deck, not the sky's nadir.
+      col = mix(col, uBounce + measured * 0.25, smoothstep(0.04, -0.35, up));
+      float key = max(dot(dir, normalize(uSunDir)), 0.0);
+      col += uSunColor * (pow(key, 90.0) * 2.4 + pow(key, 8.0) * 0.16);
+      gl_FragColor = vec4(col, 1.0);
+      return;
+    }
+    col += measured * uSkyDetail * smoothstep(-0.02, 0.2, up);
+
     /* stars, dimmed inside bright nebula */
     float occl = 1.0 - clamp(clouds * 1.3, 0.0, 0.85);
     col += stars(dir, 90.0, uStarDensity, 1.5) * occl;
@@ -151,37 +180,51 @@ const SKY_FRAG = /* glsl */`
   }
 `;
 
-/** Per-sector sky palettes. */
+/**
+ * Per-sector sky palettes.
+ *
+ * `hdri` names the measured map, `light` its tint and `lightGain` its level.
+ * `bounce` is the radiance returned by lit decks below. `haze` fills the space
+ * under the lane; `scatter` is how strongly fog glows toward the sun.
+ */
 export const SKY_PRESETS = {
   dusk: {
-    zenith: 0x111f4d, horizon: 0x6b4478, ground: 0x18101f,
-    nebulaA: 0xb5589c, nebulaB: 0x4a7fd0, nebulaAmount: 1.05,
+    zenith: 0x15265c, horizon: 0x7d4c86, ground: 0x18101f,
+    nebulaA: 0xc9609f, nebulaB: 0x4f8ade, nebulaAmount: 1.05,
     // The sun hangs ahead of the ship; the key light comes from behind-left so
     // approaching barrier faces are front-lit instead of silhouetted.
-    sunColor: 0xffbc86, sunDir: [-0.46, 0.64, 0.62], keyDir: [-0.5, 0.7, -0.52], sunIntensity: 3.4,
-    fog: 0x2a2c48, fogDensity: 0.0034,
-    ambient: 0x5a6f95, ambientIntensity: 1.9,
+    sunColor: 0xffbc86, sunDir: [-0.46, 0.64, 0.62], keyDir: [-0.5, 0.7, -0.52], keyColor: 0xffdcc0, sunIntensity: 4.6,
+    fog: 0x2f3058, fogDensity: 0.0036,
+    ambient: 0x5a6f95, ambientIntensity: 0.4,
+    hdri: 'city', light: 0xaebcff, lightGain: 0.25, bounce: 0x262b48,
+    haze: 0x374266, hazeDensity: 0.0013, scatter: 0.12,
   },
   deepspace: {
-    zenith: 0x05091c, horizon: 0x0e1c3a, ground: 0x03050e,
+    zenith: 0x05091c, horizon: 0x10224a, ground: 0x03050e,
     nebulaA: 0x2f9ae8, nebulaB: 0x8a45d8, nebulaAmount: 1.6,
-    sunColor: 0xd6ecff, sunDir: [0.52, 0.70, 0.49], keyDir: [0.45, 0.75, -0.5], sunIntensity: 2.9,
-    fog: 0x0a1224, fogDensity: 0.0020,
-    ambient: 0x3a5680, ambientIntensity: 1.6,
+    sunColor: 0xfff0dc, sunDir: [0.52, 0.70, 0.49], keyDir: [0.45, 0.75, -0.5], sunIntensity: 4.2,
+    fog: 0x0c1a38, fogDensity: 0.0016,
+    ambient: 0x46587c, ambientIntensity: 0.25,
+    hdri: 'space', light: 0xc4d0f0, lightGain: 0.13, bounce: 0x0d1c3c,
+    haze: 0x16336e, hazeDensity: 0.00016, scatter: 0.05,
   },
   ember: {
-    zenith: 0x2e0a18, horizon: 0x9c2c12, ground: 0x2c0d06,
+    zenith: 0x2e0a18, horizon: 0x962c14, ground: 0x2c0d06,
     nebulaA: 0xff7a30, nebulaB: 0xc11a42, nebulaAmount: 1.15,
-    sunColor: 0xff8f4a, sunDir: [0.34, 0.60, -0.72], sunIntensity: 4.2,
-    fog: 0x5c2418, fogDensity: 0.0038,
-    ambient: 0x8a4430, ambientIntensity: 2.6,
+    sunColor: 0xff9a58, sunDir: [0.34, 0.60, -0.72], sunIntensity: 4.4,
+    fog: 0x642a1c, fogDensity: 0.0038,
+    ambient: 0x8a4430, ambientIntensity: 0.5,
+    hdri: 'city', light: 0xffb38c, lightGain: 0.27, bounce: 0x4c2418,
+    haze: 0x7c2e16, hazeDensity: 0.0012, scatter: 0.14,
   },
   void: {
-    zenith: 0x03061a, horizon: 0x0a1430, ground: 0x02040c,
-    nebulaA: 0x1c6f9e, nebulaB: 0x5a2090, nebulaAmount: 0.85,
-    sunColor: 0xe6f4ff, sunDir: [-0.22, 0.76, -0.61], sunIntensity: 2.8,
-    fog: 0x08101f, fogDensity: 0.0026,
-    ambient: 0x30446a, ambientIntensity: 1.8,
+    zenith: 0x03061a, horizon: 0x0e1c42, ground: 0x02040c,
+    nebulaA: 0x1c6f9e, nebulaB: 0x5a2090, nebulaAmount: 0.95,
+    sunColor: 0xe6f4ff, sunDir: [-0.22, 0.76, -0.61], sunIntensity: 3.8,
+    fog: 0x0e1a36, fogDensity: 0.0030,
+    ambient: 0x30446a, ambientIntensity: 0.5,
+    hdri: 'city', light: 0x9ab4ff, lightGain: 0.23, bounce: 0x18223f,
+    haze: 0x21335e, hazeDensity: 0.0011, scatter: 0.06,
   },
 };
 
@@ -190,9 +233,11 @@ export class Sky {
    * @param {THREE.WebGLRenderer} renderer
    * @param {THREE.Scene} scene main scene (receives background/environment)
    */
-  constructor(renderer, scene) {
+  constructor(renderer, scene, cubeSize = 1024) {
     this.renderer = renderer;
     this.scene = scene;
+    /** Unit vector toward the shadow-casting key light; updated in place. */
+    this.keyDirection = new THREE.Vector3(0, 1, 0);
     this._previousScene = {
       background: scene.background, environment: scene.environment, fog: scene.fog,
       backgroundIntensity: scene.backgroundIntensity, environmentIntensity: scene.environmentIntensity,
@@ -217,13 +262,18 @@ export class Sky {
           uStarDensity: { value: 0.05 },
           uNebulaAmount: { value: 1 },
           uSeed: { value: 0 },
+          uLighting: { value: 0 },
+          uHdri: { value: null },
+          uHdriGrade: { value: new THREE.Vector4() },
+          uBounce: { value: new THREE.Color() },
+          uSkyDetail: { value: 0 },
         },
       });
       this._skyGeometry = new THREE.BoxGeometry(10, 10, 10);
       this._skyMesh = new THREE.Mesh(this._skyGeometry, this._material);
       this._skyScene.add(this._skyMesh);
 
-      this._cubeRT = new THREE.WebGLCubeRenderTarget(512, { type: THREE.HalfFloatType });
+      this._cubeRT = new THREE.WebGLCubeRenderTarget(cubeSize, { type: THREE.HalfFloatType, depthBuffer: false });
       this._cubeCam = new THREE.CubeCamera(0.1, 100, this._cubeRT);
       this._pmrem = new THREE.PMREMGenerator(renderer);
       this._pmrem.compileCubemapShader();
@@ -244,8 +294,9 @@ export class Sky {
       this.sunLight.shadow.normalBias = 0.04;
       // Tight frustum: the playfield is only ~60 units wide, so a huge shadow
       // camera just wasted texels and dragged extra geometry into the depth pass.
-      const cam = this.sunLight.shadow.camera;
-      cam.left = -58; cam.right = 58; cam.top = 58; cam.bottom = -58;
+      this.sunLight.shadow.radius = 1.8;
+      const cam = this.sunLight.shadow.camera, half = SHADOW_SPAN / 2;
+      cam.left = -half; cam.right = half; cam.top = half; cam.bottom = -half;
       cam.updateProjectionMatrix();
       scene.add(this.sunLight);
       scene.add(this.sunLight.target);
@@ -254,7 +305,7 @@ export class Sky {
       scene.add(this.ambient);
 
       /** Rim light from the opposite side — separates silhouettes from the sky. */
-      this.rimLight = new THREE.DirectionalLight(0x4fd8ff, 1.1);
+      this.rimLight = new THREE.DirectionalLight(0x7cc4f5, 0.10);
       scene.add(this.rimLight, this.rimLight.target);
 
       this._buildBodies();
@@ -321,6 +372,7 @@ export class Sky {
     const p = SKY_PRESETS[name] ?? SKY_PRESETS.dusk;
     // Crossfade fog and light over a couple of seconds instead of cutting.
     const from = blend && this.scene.fog ? {
+      air: atmosphere.slice(),
       fog: this.scene.fog.color.clone(), density: this.scene.fog.density,
       sun: this.sunLight.color.clone(), sunI: this.sunLight.intensity,
       amb: this.ambient.color.clone(), ambI: this.ambient.intensity, ground: this.ambient.groundColor.clone(),
@@ -338,6 +390,13 @@ export class Sky {
     u.uSunColor.value.setHex(p.sunColor);
     u.uSunDir.value.fromArray(p.sunDir).normalize();
     u.uSeed.value = (seed % 997) * 0.37;
+    u.uHdri.value = hdri(p.hdri);
+    const tint = _ambient.setHex(p.light);
+    u.uHdriGrade.value.set(tint.r, tint.g, tint.b, 0).multiplyScalar(u.uHdri.value ? p.lightGain : 0);
+    u.uHdriGrade.value.w = 0.18;
+    u.uBounce.value.setHex(p.bounce);
+    // Only the star field belongs in the visible sky; the city map has buildings.
+    u.uSkyDetail.value = p.hdri === 'space' ? 0.22 : 0;
 
     // The bake is a cube render plus PMREM; the run's first sector applies the
     // sky twice (reset, then sector entry), so skip an identical re-bake.
@@ -355,7 +414,7 @@ export class Sky {
     // lights
     const dir = new THREE.Vector3().fromArray(p.keyDir ?? p.sunDir).normalize();
     this._discDir = new THREE.Vector3().fromArray(p.sunDir).normalize();
-    this.sunLight.color.setHex(p.sunColor);
+    this.sunLight.color.setHex(p.keyColor ?? p.sunColor);
     this.sunLight.intensity = p.sunIntensity;
     this._sunDir = dir;
     this.rimLight.position.copy(dir).multiplyScalar(-140).setY(60);
@@ -363,7 +422,15 @@ export class Sky {
     this.ambient.intensity = p.ambientIntensity;
     // Bounce light off the deck: lift the ground term above the fog colour.
     this.ambient.groundColor.setHex(p.fog).lerp(_ambient.setHex(p.ambient), 0.45);
+    const sun = _ambient.setHex(p.sunColor), haze = new THREE.Color(p.haze), toSun = this._discDir;
+    atmosphere.set([
+      toSun.x, toSun.y, toSun.z, p.scatter,
+      sun.r, sun.g, sun.b, 9,
+      haze.r, haze.g, haze.b, p.hazeDensity,
+      -5, 24, 0, 0,
+    ]);
     this._blendTo = {
+      air: atmosphere.slice(),
       fog: this.scene.fog.color.clone(), density: p.fogDensity,
       sun: this.sunLight.color.clone(), sunI: p.sunIntensity,
       amb: this.ambient.color.clone(), ambI: p.ambientIntensity, ground: this.ambient.groundColor.clone(),
@@ -388,12 +455,20 @@ export class Sky {
     if (!a || !b) return;
     const k = t * t * (3 - 2 * t);
     this.scene.fog.color.copy(a.fog).lerp(b.fog, k);
+    for (let i = 0; i < atmosphere.length; i++) atmosphere[i] = a.air[i] + (b.air[i] - a.air[i]) * k;
     this.scene.fog.density = a.density + (b.density - a.density) * k;
     this.sunLight.color.copy(a.sun).lerp(b.sun, k);
     this.sunLight.intensity = a.sunI + (b.sunI - a.sunI) * k;
     this.ambient.color.copy(a.amb).lerp(b.amb, k);
     this.ambient.intensity = a.ambI + (b.ambI - a.ambI) * k;
     this.ambient.groundColor.copy(a.ground).lerp(b.ground, k);
+  }
+
+  /** Match the visible sky's resolution to the quality tier. */
+  setCubeSize(size) {
+    if (this._cubeRT.width === size) return;
+    this._cubeRT.setSize(size, size);
+    this._bake();
   }
 
   _bake() {
@@ -407,10 +482,16 @@ export class Sky {
     r.toneMapping = THREE.NoToneMapping;
     try {
       this._cubeCam.update(r, this._skyScene);
+      // Lighting is low-frequency: a quarter of the texels is plenty for PMREM.
+      this._lightRT ??= new THREE.WebGLCubeRenderTarget(256, { type: THREE.HalfFloatType, depthBuffer: false });
+      this._lightCam ??= new THREE.CubeCamera(0.1, 100, this._lightRT);
+      this._material.uniforms.uLighting.value = 1;
+      this._lightCam.update(r, this._skyScene);
     } catch (error) {
       failure = error;
       throw error;
     } finally {
+      if (this._material) this._material.uniforms.uLighting.value = 0;
       r.toneMapping = prevTone;
       if (r.xr) r.xr.enabled = prevXR;
       if (failure) {
@@ -421,7 +502,7 @@ export class Sky {
     this.scene.background = this._cubeRT.texture;
     this.scene.backgroundIntensity = 1;
 
-    const next = this._pmrem.fromCubemap(this._cubeRT.texture);
+    const next = this._pmrem.fromCubemap(this._lightRT.texture);
     const previous = this._envRT;
     this._envRT = next;
     this.scene.environment = next.texture;
@@ -460,12 +541,19 @@ export class Sky {
     this.planetRing.rotation.z += dt * 0.004;
 
     // directional light follows the player, offset back along its own direction
-    this.sunLight.position.set(
-      focus.x + d.x * 140,
-      d.y * 140 + 90,
-      focus.z + d.z * 140,
-    );
-    this.sunLight.target.position.set(focus.x, 0, focus.z + 24);
+    // Offset from target to light, constant for a preset, so shadows never swing.
+    const ox = d.x * 140, oy = d.y * 140 + 90, oz = d.z * 140 - 24;
+    const target = this.sunLight.target.position.set(focus.x, 0, focus.z + 24);
+    // Move the shadow camera in whole texels: static geometry then rasterises
+    // identically every frame and its edges stop crawling as the ship advances.
+    const texel = SHADOW_SPAN / this.sunLight.shadow.mapSize.width;
+    _right.set(oz, 0, -ox).normalize();
+    _up.set(ox, oy, oz).cross(_right).normalize();
+    const du = target.dot(_right), dv = target.dot(_up);
+    target.addScaledVector(_right, Math.round(du / texel) * texel - du)
+      .addScaledVector(_up, Math.round(dv / texel) * texel - dv);
+    this.sunLight.position.set(target.x + ox, target.y + oy, target.z + oz);
+    this.keyDirection?.set(ox, oy, oz).normalize();
     this.sunLight.target.updateMatrixWorld();
 
     this.rimLight.position.set(focus.x - d.x * 120, 70, focus.z - d.z * 120);
@@ -491,7 +579,7 @@ export class Sky {
       for (const material of [].concat(object.material ?? [])) resources.add(material);
     });
     for (const resource of [this._material, this._skyGeometry ?? this._skyMesh?.geometry,
-      this._cubeRT, this._envRT, this._pmrem]) if (resource) resources.add(resource);
+      this._cubeRT, this._lightRT, this._envRT, this._pmrem]) if (resource) resources.add(resource);
     const previous = this._previousScene;
     runCleanups([
       () => this.group?.removeFromParent(),

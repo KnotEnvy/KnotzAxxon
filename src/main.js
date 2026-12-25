@@ -1,6 +1,7 @@
 import { Lifetime, runCleanups } from './core/Lifetime.js';
 import { loadImportedModels, disposeImportedModels } from './render/ImportedModels.js';
 import { disposeTextures } from './render/Textures.js';
+import { loadHdris, disposeHdris } from './render/Hdri.js';
 import { disposeEnemyGeometry } from './entities/Enemies.js';
 import { disposePickupGeometry } from './entities/Pickup.js';
 import { disposeFortressTemplates } from './world/Fortress.js';
@@ -46,7 +47,7 @@ async function main() {
       () => screens.dispose(),
       () => audio.dispose(),
       disposeEnemyGeometry, disposePickupGeometry, disposeFortressTemplates,
-      () => engine?.dispose(), disposeTextures, disposeImportedModels,
+      () => engine?.dispose(), disposeTextures, disposeImportedModels, disposeHdris,
       () => { if (window.KZ?.engine === engine) delete window.KZ; },
     ]);
   };
@@ -80,8 +81,8 @@ async function main() {
 
   await screens.boot(async () => {
     if (lifetime.closed) return;
-    await loadImportedModels();
-    if (lifetime.closed) { disposeImportedModels(); return; }
+    await Promise.all([loadImportedModels(), loadHdris(import.meta.env?.BASE_URL)]);
+    if (lifetime.closed) { disposeImportedModels(); disposeHdris(); return; }
     // Everything expensive happens here: shader compiles, procedural textures,
     // the sky bake. The boot log is covering real work, not a fake progress bar.
     engine = new Engine(canvas);
