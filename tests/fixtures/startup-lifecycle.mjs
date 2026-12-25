@@ -59,6 +59,7 @@ for (const failure of ['compile', 'upload', 'compile and restore', 'warm target'
     './audio/Audio.js': { audio: { dispose: dispose('audio') } },
     './render/ImportedModels.js': { loadImportedModels: async () => {}, disposeImportedModels: dispose('imports') },
     './render/Textures.js': { disposeTextures: dispose('textures') },
+    './render/Hdri.js': { loadHdris: async () => {}, disposeHdris() {} },
     './entities/Enemies.js': { disposeEnemyGeometry: dispose('enemies') },
     './entities/Pickup.js': { disposePickupGeometry: dispose('pickups') },
     './world/Fortress.js': { disposeFortressTemplates: dispose('fortress') },

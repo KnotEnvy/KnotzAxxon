@@ -89,7 +89,7 @@ test('studio: live renderer quality caps all bound map samplers in place, includ
   const library=Object.create(Materials.prototype);Object.assign(library,{_disposables:[material],_neon:new Map()});
   let disposals=0; for(const texture of [cached,...maps]) texture.addEventListener('dispose',()=>disposals++);
   const engine=Object.create(Engine.prototype);let cap=6;
-  Object.assign(engine,{materials:library,scene,renderer:{capabilities:{getMaxAnisotropy:()=>cap},shadowMap:{}},sky:{setShadowQuality(){},setRange(){}},postfx:{applyQuality(){}},camera:new THREE.PerspectiveCamera(),_onResize(){}});
+  Object.assign(engine,{materials:library,scene,renderer:{capabilities:{getMaxAnisotropy:()=>cap},shadowMap:{}},sky:{setShadowQuality(){},setCubeSize(){},setRange(){}},postfx:{applyQuality(){}},camera:new THREE.PerspectiveCamera(),_onResize(){}});
   const previous=settings.get('quality');let qualityCallbacks=0;engine.onQualityChange=()=>qualityCallbacks++;
   for(const [quality,expected] of [['low',1],['ultra',6],['medium',4],['high',6]]) {
     settings.set('quality',quality);engine._onSettingChange({id:'quality'});
